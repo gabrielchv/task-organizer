@@ -34,7 +34,14 @@ interface AudioInput {
   mimeType: string;
 }
 
-class RequestError extends Error {
+/**
+ * A refusal the route knows how to answer: it carries the HTTP status, the
+ * error code the client branches on, and an optional wait.
+ *
+ * Exported so tests can drive the refusal paths with the same type the route
+ * throws, instead of approximating one.
+ */
+export class RequestError extends Error {
   constructor(
     readonly code: ChatErrorCode,
     readonly status: number,
@@ -51,9 +58,17 @@ export async function POST(request: Request): Promise<Response> {
   const log = requestLogger(requestId);
 
   try {
-    const { body, audio } = await readRequest(request);
+    // Identity and budget come first, and the body last.
+    //
+    // `readRequest` buffers the whole payload — up to 10MB for a voice note, and
+    // without limit for JSON. Doing that before `authenticate` and
+    // `enforceRateLimit` let an unauthenticated caller make the server allocate
+    // and parse a large body that was going to be refused anyway, on every
+    // request, ahead of the counters that exist to stop exactly that.
     const user = await authenticate(request);
     await enforceRateLimit(user?.uid, request);
+
+    const { body, audio } = await readRequest(request);
 
     const timeZone = safeTimeZone(body.timeZone);
     const db = user ? adminDb() : undefined;
