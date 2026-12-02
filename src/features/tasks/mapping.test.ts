@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_TITLE_LENGTH } from "./operations";
 import { toTask } from "./mapping";
 
 describe("toTask", () => {
@@ -45,5 +46,26 @@ describe("toTask", () => {
 
     expect(task.createdAt).toBe("1970-01-01T00:00:00.000Z");
     expect(task.updatedAt).toBe(task.createdAt);
+  });
+
+  it("trims and clamps a title that no UI would have produced", () => {
+    const task = toTask("a", { title: `  ${"x".repeat(5_000)}  ` });
+    expect(task.title).toHaveLength(MAX_TITLE_LENGTH);
+    expect(task.title).not.toMatch(/^\s|\s$/);
+  });
+
+  it("drops a timestamp that is not a date", () => {
+    const task = toTask("a", {
+      title: "x",
+      createdAt: "yesterday",
+      updatedAt: "2026-13-45T99:99:99Z",
+    });
+    expect(task.createdAt).toBe(new Date(0).toISOString());
+    expect(task.updatedAt).toBe(new Date(0).toISOString());
+  });
+
+  it("keeps a valid timestamp", () => {
+    const task = toTask("a", { title: "x", createdAt: "2026-03-01T00:00:00.000Z" });
+    expect(task.createdAt).toBe("2026-03-01T00:00:00.000Z");
   });
 });
