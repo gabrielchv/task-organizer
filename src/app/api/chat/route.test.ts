@@ -1,20 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Request ordering in the chat route.
+ * Request shaping in the chat route.
  *
- * The route has three expensive steps — authenticating, counting against the
- * rate limit, and buffering the body — and the order between them is a security
- * property, not an implementation detail. These tests pin the order without any
- * Firebase, Gemini or network: the dependencies are replaced with fakes that
- * record what happened.
+ * Three expensive steps run before any model call — authenticating, counting
+ * against the rate limit, and buffering the body — and both the order between
+ * them and the limits on the body are security properties, not implementation
+ * detail. These tests drive those paths with fakes, so no Firebase, Gemini or
+ * network is involved.
  */
 
 const authenticate = vi.fn();
-const enforce = vi.fn(async () => undefined);
-const readBody = vi.fn(async () => {
-  throw new Error("the body must not be read");
-});
+const consume = vi.fn();
+const reachedModel = vi.fn();
 
 vi.mock("@/lib/firebase/admin", () => ({
   authenticate: () => authenticate(),
@@ -22,7 +20,7 @@ vi.mock("@/lib/firebase/admin", () => ({
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
-  consumeRateLimit: () => enforce(),
+  consumeRateLimit: () => consume(),
   POLICIES: {
     user: { limit: 30, windowMs: 60_000 },
     guest: { limit: 8, windowMs: 60_000 },
@@ -35,14 +33,32 @@ vi.mock("@/lib/env", () => ({
   serverEnv: () => ({ GEMINI_API_KEY: "test", LOG_LEVEL: "silent", NODE_ENV: "test" }),
 }));
 
+const logError = vi.fn();
 vi.mock("@/lib/logger", () => ({
-  requestLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  requestLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: logError, debug: vi.fn() }),
 }));
 
-// Anything below the guard should never be reached in these tests.
-vi.mock("@/lib/ai/client", () => ({ genAI: readBody, DEFAULT_MODEL: "test" }));
+// Anything past the guards lands here, which is enough to tell the two apart.
+vi.mock("@/lib/ai/client", () => ({ genAI: reachedModel, DEFAULT_MODEL: "test" }));
 
 const { POST, RequestError } = await import("./route");
+const { MAX_JSON_BYTES } = await import("./protocol");
+
+const ALLOWED = {
+  allowed: true,
+  remaining: 9,
+  retryAfterSeconds: 0,
+  state: { windowStart: 0, count: 1 },
+};
+
+function denied(retryAfterSeconds: number) {
+  return {
+    allowed: false,
+    remaining: 0,
+    retryAfterSeconds,
+    state: { windowStart: 0, count: 9 },
+  };
+}
 
 function chatRequest(body: string, headers: Record<string, string> = {}): Request {
   return new Request("http://localhost/api/chat", {
@@ -54,18 +70,18 @@ function chatRequest(body: string, headers: Record<string, string> = {}): Reques
 
 beforeEach(() => {
   authenticate.mockReset();
-  enforce.mockReset();
-  enforce.mockResolvedValue(undefined);
+  authenticate.mockResolvedValue(null);
+  consume.mockReset();
+  consume.mockResolvedValue(ALLOWED);
+  reachedModel.mockReset();
+  logError.mockReset();
 });
 
 describe("POST /api/chat ordering", () => {
-  it("refuses before parsing a malformed body when the caller is over budget", async () => {
-    authenticate.mockResolvedValue(null);
-    enforce.mockRejectedValueOnce(
-      new RequestError("rate_limited", 429, "Too many requests", 12),
-    );
+  it("answers 429 before parsing a malformed body when the caller is over budget", async () => {
+    consume.mockResolvedValueOnce(denied(12));
 
-    // Invalid JSON, so a parse-first implementation would answer 400.
+    // Invalid JSON: a parse-first implementation would answer 400 instead.
     const response = await POST(chatRequest("{not json"));
 
     expect(response.status).toBe(429);
@@ -73,19 +89,73 @@ describe("POST /api/chat ordering", () => {
     await expect(response.json()).resolves.toEqual({
       error: { code: "rate_limited", message: "Too many requests" },
     });
-    expect(readBody).not.toHaveBeenCalled();
   });
 
   it("authenticates before counting, so a signed-in caller is not billed as a guest", async () => {
     authenticate.mockResolvedValue({ uid: "user-1" });
-    enforce.mockRejectedValueOnce(new RequestError("rate_limited", 429, "stop here"));
+    consume.mockResolvedValueOnce(denied(5));
 
     await POST(chatRequest("{not json"));
 
     expect(authenticate).toHaveBeenCalledTimes(1);
-    expect(enforce).toHaveBeenCalledTimes(1);
+    expect(consume).toHaveBeenCalledTimes(1);
     expect(authenticate.mock.invocationCallOrder[0]).toBeLessThan(
-      enforce.mock.invocationCallOrder[0]!,
+      consume.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("propagates a typed refusal unchanged", async () => {
+    consume.mockRejectedValueOnce(new RequestError("rate_limited", 429, "stop", 3));
+
+    const response = await POST(chatRequest("{not json"));
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("3");
+  });
+});
+
+describe("POST /api/chat body limits", () => {
+  it("refuses an oversized body from its declared length", async () => {
+    const response = await POST(
+      chatRequest("{}", { "content-length": String(500 * 1024 * 1024) }),
+    );
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({
+      error: { code: "payload_too_large", message: "request exceeds the size limit" },
+    });
+  });
+
+  it("refuses a JSON body over the cap even with no declared length", async () => {
+    const huge = JSON.stringify({ text: "a".repeat(MAX_JSON_BYTES + 1) });
+
+    const response = await POST(
+      new Request("http://localhost/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", "transfer-encoding": "chunked" },
+        body: huge,
+      }),
+    );
+
+    expect(response.status).toBe(413);
+    expect(reachedModel).not.toHaveBeenCalled();
+  });
+
+  it("passes a legal body on to the model client", async () => {
+    const response = await POST(
+      chatRequest(JSON.stringify({ text: "oi", locale: "pt-BR" })),
+    );
+
+    expect(response.status).not.toBe(413);
+    expect(reachedModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("still rejects a body that is small but invalid", async () => {
+    const response = await POST(
+      chatRequest(JSON.stringify({ text: "oi", locale: "xx-XX" })),
+    );
+
+    expect(response.status).toBe(400);
+    expect(reachedModel).not.toHaveBeenCalled();
   });
 });

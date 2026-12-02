@@ -21,6 +21,8 @@ import {
   chatRequestSchema,
   encodeEvent,
   MAX_AUDIO_BYTES,
+  MAX_JSON_BYTES,
+  MAX_REQUEST_BYTES,
   type ChatErrorCode,
   type ChatRequest,
   type ChatStreamEvent,
@@ -161,9 +163,25 @@ export async function POST(request: Request): Promise<Response> {
   }
 }
 
+/**
+ * Refuses an oversized upload from its declared length, before any of it is put
+ * in memory.
+ *
+ * The declared length is not proof — a chunked request can omit it — so the
+ * callers below also check what they actually read. This is the cheap half.
+ */
+function rejectOversized(request: Request): void {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
+    throw new RequestError("payload_too_large", 413, "request exceeds the size limit");
+  }
+}
+
 async function readRequest(
   request: Request,
 ): Promise<{ body: ChatRequest; audio: AudioInput | undefined }> {
+  rejectOversized(request);
+
   const contentType = request.headers.get("content-type") ?? "";
 
   if (contentType.includes("multipart/form-data")) {
@@ -185,7 +203,14 @@ async function readRequest(
     };
   }
 
-  return { body: parseBody(await request.text()), audio: undefined };
+  const text = await request.text();
+  // The schema bounds every field, but only after this string has been
+  // buffered. Check the buffer itself before handing it to JSON.parse.
+  if (Buffer.byteLength(text, "utf8") > MAX_JSON_BYTES) {
+    throw new RequestError("payload_too_large", 413, "request exceeds the size limit");
+  }
+
+  return { body: parseBody(text), audio: undefined };
 }
 
 function parseBody(raw: FormDataEntryValue | string | null): ChatRequest {

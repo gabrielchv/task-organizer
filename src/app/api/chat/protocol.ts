@@ -7,6 +7,21 @@ export const MAX_TEXT_LENGTH = 4_000;
 export const MAX_HISTORY_MESSAGES = 12;
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
+/**
+ * Cap for the JSON part of a request: the message, the history and a guest's
+ * task list.
+ *
+ * Every field is already bounded by the schema, but the *raw string* was not:
+ * the route called `request.text()` and only validated afterwards, so a body
+ * far larger than any legal payload was buffered and parsed first. 64 KiB is
+ * comfortably above the schema's own maximum (4 000-character messages, 12 of
+ * them, plus 200 tasks) and small enough that the worst case is uninteresting.
+ */
+export const MAX_JSON_BYTES = 64 * 1024;
+
+/** Upper bound for a whole request, audio included. */
+export const MAX_REQUEST_BYTES = MAX_AUDIO_BYTES + MAX_JSON_BYTES;
+
 export const ALLOWED_AUDIO_TYPES = [
   "audio/webm",
   "audio/ogg",
