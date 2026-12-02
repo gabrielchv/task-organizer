@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Firestore } from "firebase-admin/firestore";
 import type { AppliedOperation } from "@/features/tasks/session";
 import type { Task } from "@/features/tasks/types";
-import { persistOperations } from "./tasks-repository";
+import { readTasks, persistOperations } from "./tasks-repository";
 
 interface RecordedWrite {
   kind: "set" | "delete";
@@ -36,6 +36,36 @@ function fakeDb() {
   };
 
   return { db: db as unknown as Firestore, writes, commit };
+}
+
+/**
+ * A query-shaped fake for `readTasks`: records the chain it was given and
+ * returns whatever documents the test supplies.
+ */
+function fakeReadDb(docs: Array<{ id: string; data: Record<string, unknown> }>) {
+  const calls: string[] = [];
+
+  const query = {
+    orderBy: (field: unknown) => {
+      calls.push(`orderBy:${String(field)}`);
+      return query;
+    },
+    limit: (n: number) => {
+      calls.push(`limit:${n}`);
+      return {
+        get: async () => ({
+          size: docs.length,
+          docs: docs.map((doc) => ({ id: doc.id, data: () => doc.data })),
+        }),
+      };
+    },
+  };
+
+  const db = {
+    collection: () => ({ doc: () => ({ collection: () => query }) }),
+  };
+
+  return { db: db as unknown as Firestore, calls };
 }
 
 function task(id: string, title: string): Task {
@@ -143,5 +173,43 @@ describe("persistOperations", () => {
     );
 
     expect(writes.every((write) => write.path.startsWith("users/bob/"))).toBe(true);
+  });
+
+});
+
+describe("readTasks", () => {
+  const stored = {
+    id: "t1",
+    data: {
+      title: "Dentist",
+      status: "pending",
+      category: "health",
+      date: "2026-03-12",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    },
+  };
+
+  it("orders by document id so the page is deterministic", () => {
+    // Not `createdAt`: a Firestore orderBy excludes documents without the
+    // field, and pre-rewrite tasks have no timestamps — they would disappear.
+    const { db, calls } = fakeReadDb([stored]);
+    return readTasks(db, "u1").then(() => {
+      expect(calls[0]?.startsWith("orderBy:")).toBe(true);
+      expect(calls[0]).not.toContain("createdAt");
+    });
+  });
+
+  it("reads one row past the reducer's cap to detect overflow", async () => {
+    const { db, calls } = fakeReadDb([stored]);
+    await readTasks(db, "u1");
+    expect(calls).toEqual(["orderBy:__name__", "limit:201"]);
+  });
+
+  it("maps documents through the shared coercion", async () => {
+    const { db } = fakeReadDb([stored]);
+    await expect(readTasks(db, "u1")).resolves.toEqual([
+      expect.objectContaining({ id: "t1", title: "Dentist", date: "2026-03-12" }),
+    ]);
   });
 });

@@ -1,17 +1,51 @@
-import type { Firestore } from "firebase-admin/firestore";
+import { FieldPath, type Firestore } from "firebase-admin/firestore";
+import { MAX_TASKS_PER_USER } from "@/features/tasks/reducer";
 import { toDocument, toTask } from "@/features/tasks/mapping";
 import type { AppliedOperation } from "@/features/tasks/session";
 import type { Task } from "@/features/tasks/types";
+import { logger } from "@/lib/logger";
 
-const TASKS_LIMIT = 500;
+/**
+ * One more than the reducer will ever hold, so an over-cap list can be
+ * detected rather than silently truncated.
+ */
+const TASKS_LIMIT = MAX_TASKS_PER_USER + 1;
 
 function tasksCollection(db: Firestore, uid: string) {
   return db.collection("users").doc(uid).collection("tasks");
 }
 
+/**
+ * Reads the caller's tasks, in a deterministic order.
+ *
+ * Two deliberate choices:
+ *
+ *  - **Ordered by document id, not by `createdAt`.** A Firestore `orderBy`
+ *    excludes documents that lack the field, and tasks written before the
+ *    rewrite carry no timestamps — ordering by `createdAt` would have made them
+ *    invisible to the assistant, which then keeps a different list from the one
+ *    the user sees. The document id always exists.
+ *  - **Capped at the reducer's own limit.** The app cannot create more than
+ *    `MAX_TASKS_PER_USER` tasks, so a longer list can only come from the
+ *    console or an older client. Reading one extra row makes that visible in
+ *    the log instead of silently dropping the tail.
+ */
 export async function readTasks(db: Firestore, uid: string): Promise<Task[]> {
-  const snapshot = await tasksCollection(db, uid).limit(TASKS_LIMIT).get();
-  return snapshot.docs.map((doc) => toTask(doc.id, doc.data()));
+  const snapshot = await tasksCollection(db, uid)
+    .orderBy(FieldPath.documentId())
+    .limit(TASKS_LIMIT)
+    .get();
+
+  if (snapshot.size > MAX_TASKS_PER_USER) {
+    logger.warn(
+      { uid, count: snapshot.size, limit: MAX_TASKS_PER_USER },
+      "task list exceeds the per-user limit; reading the first page only",
+    );
+  }
+
+  return snapshot.docs
+    .slice(0, MAX_TASKS_PER_USER)
+    .map((doc) => toTask(doc.id, doc.data()));
 }
 
 /**
