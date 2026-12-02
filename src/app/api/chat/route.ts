@@ -254,8 +254,12 @@ function parseBody(raw: FormDataEntryValue | string | null): ChatRequest {
 /**
  * Maps a browser's recording type onto something Gemini accepts. iOS Safari
  * reports `audio/mp4`, Chrome `audio/webm;codecs=opus`.
+ *
+ * Exported for its test: a wrong mapping here is not a validation nit, it is a
+ * voice message the model refuses, and the two browser spellings are easy to
+ * break while changing something unrelated.
  */
-function normalizeAudioType(reported: string): string {
+export function normalizeAudioType(reported: string): string {
   const base = reported.split(";")[0]?.trim().toLowerCase() ?? "";
   if (!(ALLOWED_AUDIO_TYPES as readonly string[]).includes(base)) {
     throw new RequestError(
