@@ -20,7 +20,7 @@ vi.mock("@/lib/firebase/admin", () => ({
 }));
 
 vi.mock("@/lib/rate-limit", () => ({
-  consumeRateLimit: () => consume(),
+  consumeRateLimitWindows: () => consume(),
   POLICIES: {
     user: { limit: 30, windowMs: 60_000 },
     guest: { limit: 8, windowMs: 60_000 },
@@ -44,20 +44,10 @@ vi.mock("@/lib/ai/client", () => ({ genAI: reachedModel, DEFAULT_MODEL: "test" }
 const { POST, RequestError } = await import("./route");
 const { MAX_JSON_BYTES } = await import("./protocol");
 
-const ALLOWED = {
-  allowed: true,
-  remaining: 9,
-  retryAfterSeconds: 0,
-  state: { windowStart: 0, count: 1 },
-};
+const ALLOWED = { allowed: true, retryAfterSeconds: 0 };
 
 function denied(retryAfterSeconds: number) {
-  return {
-    allowed: false,
-    remaining: 0,
-    retryAfterSeconds,
-    state: { windowStart: 0, count: 9 },
-  };
+  return { allowed: false, retryAfterSeconds, limitedBy: "minute" as const };
 }
 
 function chatRequest(body: string, headers: Record<string, string> = {}): Request {

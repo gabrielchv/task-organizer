@@ -15,7 +15,7 @@ import { serverEnv } from "@/lib/env";
 import { adminDb, authenticate } from "@/lib/firebase/admin";
 import { persistOperations, readTasks } from "@/lib/firebase/tasks-repository";
 import { requestLogger } from "@/lib/logger";
-import { consumeRateLimit, POLICIES } from "@/lib/rate-limit";
+import { consumeRateLimitWindows, POLICIES } from "@/lib/rate-limit";
 import { streamResponse } from "./stream";
 import {
   ALLOWED_AUDIO_TYPES,
@@ -274,23 +274,20 @@ async function enforceRateLimit(
   request: Request,
 ): Promise<void> {
   const identity = uid ?? `ip:${hashClientIp(request.headers.get("x-forwarded-for"))}`;
-  const [perMinute, perDay] = uid
-    ? ([POLICIES.user, POLICIES.userDaily] as const)
-    : ([POLICIES.guest, POLICIES.guestDaily] as const);
+  const { minute, day } = uid
+    ? { minute: POLICIES.user, day: POLICIES.userDaily }
+    : { minute: POLICIES.guest, day: POLICIES.guestDaily };
 
-  const db = adminDb();
-  for (const [suffix, policy] of [
-    ["m", perMinute],
-    ["d", perDay],
-  ] as const) {
-    const decision = await consumeRateLimit(db, `${identity}:${suffix}`, policy);
-    if (!decision.allowed) {
-      throw new RequestError(
-        "rate_limited",
-        429,
-        "Too many requests",
-        decision.retryAfterSeconds,
-      );
-    }
+  // One transaction covers both windows. Calling the counter twice meant two
+  // sequential round trips on every request, and a failure between them left
+  // the minute and daily counters disagreeing.
+  const decision = await consumeRateLimitWindows(adminDb(), identity, { minute, day });
+  if (!decision.allowed) {
+    throw new RequestError(
+      "rate_limited",
+      429,
+      "Too many requests",
+      decision.retryAfterSeconds,
+    );
   }
 }
