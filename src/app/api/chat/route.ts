@@ -49,6 +49,8 @@ export class RequestError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfterSeconds?: number,
+    /** Extra response headers, e.g. `WWW-Authenticate` on a 401. */
+    readonly headers: Record<string, string> = {},
   ) {
     super(message);
     this.name = "RequestError";
@@ -67,7 +69,18 @@ export async function POST(request: Request): Promise<Response> {
     // `enforceRateLimit` let an unauthenticated caller make the server allocate
     // and parse a large body that was going to be refused anyway, on every
     // request, ahead of the counters that exist to stop exactly that.
-    const user = await authenticate(request);
+    const auth = await authenticate(request);
+    if (auth.kind === "invalid") {
+      throw new RequestError(
+        "invalid_token",
+        401,
+        "The session token is expired or invalid; sign in again.",
+        undefined,
+        { "WWW-Authenticate": 'Bearer error="invalid_token"' },
+      );
+    }
+    const user = auth.kind === "user" ? { uid: auth.uid } : null;
+
     await enforceRateLimit(user?.uid, request);
 
     const { body, audio } = await readRequest(request);
@@ -148,9 +161,12 @@ export async function POST(request: Request): Promise<Response> {
         { error: { code: error.code, message: error.message } },
         {
           status: error.status,
-          ...(error.retryAfterSeconds === undefined
-            ? {}
-            : { headers: { "Retry-After": String(error.retryAfterSeconds) } }),
+          headers: {
+            ...error.headers,
+            ...(error.retryAfterSeconds === undefined
+              ? {}
+              : { "Retry-After": String(error.retryAfterSeconds) }),
+          },
         },
       );
     }

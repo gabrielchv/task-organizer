@@ -13,7 +13,7 @@ const HISTORY_WINDOW = 8;
 interface UseChatOptions {
   locale: Locale;
   dictionary: Dictionary;
-  getIdToken: () => Promise<string | null>;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
   isSignedIn: boolean;
   tasksRef: React.RefObject<Task[]>;
   onGuestTasks: (tasks: Task[]) => void;
@@ -98,7 +98,11 @@ export function useChat({
           ),
         );
 
-      try {
+      /**
+       * One attempt. `forceRefresh` only differs after the API has rejected the
+       * cached token — see the retry below.
+       */
+      const attempt = async (forceRefresh: boolean) => {
         const stream = streamChat({
           ...(isAudio ? { audio: content } : { text: content }),
           history,
@@ -106,7 +110,7 @@ export function useChat({
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           deviceType: window.innerWidth >= 768 ? "desktop" : "mobile",
           ...(isSignedIn ? {} : { tasks: tasksRef.current }),
-          idToken: await getIdToken(),
+          idToken: await getIdToken(forceRefresh),
         });
 
         let assistantText = "";
@@ -142,6 +146,22 @@ export function useChat({
         }
 
         patch(assistantMessageId, { streaming: false });
+      };
+
+      try {
+        try {
+          await attempt(false);
+        } catch (error) {
+          // An expired ID token used to be swallowed by the server and treated
+          // as a guest request, so the user's edits were never persisted. Now
+          // it comes back as 401 `invalid_token`: refresh once and retry, which
+          // is invisible unless the refresh also fails.
+          if (error instanceof ChatRequestError && error.code === "invalid_token") {
+            await attempt(true);
+          } else {
+            throw error;
+          }
+        }
       } catch (error) {
         const message =
           error instanceof ChatRequestError && error.code === "rate_limited"

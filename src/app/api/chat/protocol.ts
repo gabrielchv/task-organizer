@@ -68,6 +68,7 @@ export type ChatStreamEvent =
 
 export type ChatErrorCode =
   | "invalid_request"
+  | "invalid_token"
   | "rate_limited"
   | "payload_too_large"
   | "unsupported_media"

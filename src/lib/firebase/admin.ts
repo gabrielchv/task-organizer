@@ -61,30 +61,41 @@ export function adminDb() {
   return getFirestore(adminApp());
 }
 
-export interface AuthenticatedUser {
-  uid: string;
-}
+/**
+ * Who the caller is.
+ *
+ * `invalid` is a distinct outcome from `anonymous`. Collapsing the two — the
+ * previous behaviour — meant a signed-in user whose ID token had expired was
+ * silently treated as a guest: their task list was taken from the request body
+ * instead of Firestore, their edits were applied in memory, and `persist` was
+ * skipped because there was no uid. The client saw a normal reply and lost the
+ * change, with nothing in the response to say why.
+ *
+ * Telling the two apart lets the client refresh its token and retry once.
+ */
+export type Authentication =
+  | { kind: "anonymous" }
+  | { kind: "user"; uid: string }
+  | { kind: "invalid" };
 
 /**
  * Resolves the caller from an `Authorization: Bearer <Firebase ID token>`
- * header, or `null` for an anonymous caller.
+ * header.
  *
- * The previous API had no notion of a caller at all: `/api/process` accepted
- * any request from anyone and spent the project's Gemini quota on it.
+ * A missing or empty header is anonymous; a header carrying a token that the
+ * Auth service rejects is `invalid`.
  */
-export async function authenticate(request: Request): Promise<AuthenticatedUser | null> {
+export async function authenticate(request: Request): Promise<Authentication> {
   const header = request.headers.get("authorization");
-  if (!header?.startsWith("Bearer ")) return null;
+  if (!header?.startsWith("Bearer ")) return { kind: "anonymous" };
 
   const token = header.slice("Bearer ".length).trim();
-  if (!token) return null;
+  if (!token) return { kind: "anonymous" };
 
   try {
     const decoded = await adminAuth().verifyIdToken(token);
-    return { uid: decoded.uid };
+    return { kind: "user", uid: decoded.uid };
   } catch {
-    // An invalid token is treated as anonymous rather than as an error: the
-    // caller still gets a reply, just under the stricter guest limits.
-    return null;
+    return { kind: "invalid" };
   }
 }

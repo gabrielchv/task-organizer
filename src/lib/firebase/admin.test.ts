@@ -96,7 +96,7 @@ describe("adminDb", () => {
     const { authenticate, adminDb } = await import("./admin");
 
     const guest = await authenticate(new Request("https://x.test/api/chat"));
-    expect(guest).toBeNull();
+    expect(guest).toEqual({ kind: "anonymous" });
 
     expect(() => adminDb()).not.toThrow();
   });

@@ -70,7 +70,7 @@ function chatRequest(body: string, headers: Record<string, string> = {}): Reques
 
 beforeEach(() => {
   authenticate.mockReset();
-  authenticate.mockResolvedValue(null);
+  authenticate.mockResolvedValue({ kind: "anonymous" });
   consume.mockReset();
   consume.mockResolvedValue(ALLOWED);
   reachedModel.mockReset();
@@ -92,7 +92,7 @@ describe("POST /api/chat ordering", () => {
   });
 
   it("authenticates before counting, so a signed-in caller is not billed as a guest", async () => {
-    authenticate.mockResolvedValue({ uid: "user-1" });
+    authenticate.mockResolvedValue({ kind: "user", uid: "user-1" });
     consume.mockResolvedValueOnce(denied(5));
 
     await POST(chatRequest("{not json"));
@@ -156,6 +156,29 @@ describe("POST /api/chat body limits", () => {
     );
 
     expect(response.status).toBe(400);
+    expect(reachedModel).not.toHaveBeenCalled();
+  });
+
+});
+
+describe("POST /api/chat with a bad token", () => {
+  it("answers 401 instead of silently treating the caller as a guest", async () => {
+    authenticate.mockResolvedValue({ kind: "invalid" });
+
+    const response = await POST(
+      chatRequest(JSON.stringify({ text: "oi", locale: "pt-BR" })),
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toContain("invalid_token");
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: "invalid_token",
+        message: "The session token is expired or invalid; sign in again.",
+      },
+    });
+    // Nothing was spent: no rate-limit slot, no model call.
+    expect(consume).not.toHaveBeenCalled();
     expect(reachedModel).not.toHaveBeenCalled();
   });
 });

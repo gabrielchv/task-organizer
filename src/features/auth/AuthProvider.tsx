@@ -38,8 +38,14 @@ interface AuthContextValue {
    * token does not already cover them.
    */
   authorizeGoogle: (scopes: string[]) => Promise<string | null>;
-  /** The ID token to send to our own API, or null when signed out. */
-  getIdToken: () => Promise<string | null>;
+  /**
+   * The ID token to send to our own API, or null when signed out.
+   *
+   * `forceRefresh` asks Firebase for a new token instead of reusing the cached
+   * one, which matters only after the API has said the current token is
+   * expired.
+   */
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -91,9 +97,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return token.accessToken;
   }, []);
 
-  const getIdToken = useCallback(async () => {
+  const getIdToken = useCallback(async (forceRefresh = false) => {
     const current = firebaseAuth().currentUser;
-    return current ? current.getIdToken() : null;
+    return current ? current.getIdToken(forceRefresh) : null;
   }, []);
 
   const value = useMemo(
