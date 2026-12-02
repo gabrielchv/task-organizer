@@ -56,6 +56,24 @@ npm run emulators   # Auth on 9099, Firestore on 8085, UI on 4000
 With `FIRESTORE_EMULATOR_HOST=127.0.0.1:8085` set, the server uses application
 default credentials and needs no service account.
 
+## The request boundary
+
+`/api/chat` spends money per request, so the order of the three expensive steps
+is deliberate: **identity, then budget, then body**. A caller who will be
+refused costs a header read and one transaction, not a buffered payload.
+
+- A missing token is anonymous; a token the Auth service rejects is
+  `401 invalid_token`, which the client answers by refreshing once and retrying.
+  Folding the two together used to mean an expired session was served as a guest
+  and its edits were never persisted.
+- `Content-Length` over the limit is refused unread; the JSON body is checked
+  against `MAX_JSON_BYTES` before parsing.
+- Both rate-limit windows are counted in a single transaction, and the response
+  asks the caller to wait for the longer of the two.
+- The SSE stream sends a keepalive comment every 15 s and survives a disconnect.
+
+See [docs/adr/0006-the-request-boundary.md](docs/adr/0006-the-request-boundary.md).
+
 ## Testing
 
 | Command                              | What it covers                                                  |
