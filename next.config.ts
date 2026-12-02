@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { securityHeaders } from "./src/lib/security-headers";
 
 const nextConfig: NextConfig = {
   output: "standalone",
@@ -9,15 +10,10 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/:path*",
-        headers: [
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          { key: "X-Frame-Options", value: "DENY" },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), geolocation=(), microphone=(self)",
-          },
-        ],
+        headers: securityHeaders({
+          production: process.env.NODE_ENV === "production",
+          voskOrigin: process.env.NEXT_PUBLIC_VOSK_BUCKET_URL,
+        }),
       },
     ];
   },
