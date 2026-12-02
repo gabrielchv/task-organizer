@@ -9,23 +9,22 @@ import { DEFAULT_MODEL, genAI } from "@/lib/ai/client";
 import { buildSystemInstruction } from "@/lib/ai/prompt";
 import { buildToolset } from "@/lib/ai/tools";
 import { toFunctionDeclaration } from "@/lib/ai/tools/types";
-import { createTranscriptionTool, TRANSCRIPTION_TOOL_NAME } from "@/lib/ai/transcription";
+import { createTranscriptionTool } from "@/lib/ai/transcription";
 import { hashClientIp } from "@/lib/client-ip";
 import { serverEnv } from "@/lib/env";
 import { adminDb, authenticate } from "@/lib/firebase/admin";
 import { persistOperations, readTasks } from "@/lib/firebase/tasks-repository";
 import { requestLogger } from "@/lib/logger";
 import { consumeRateLimit, POLICIES } from "@/lib/rate-limit";
+import { streamResponse } from "./stream";
 import {
   ALLOWED_AUDIO_TYPES,
   chatRequestSchema,
-  encodeEvent,
   MAX_AUDIO_BYTES,
   MAX_JSON_BYTES,
   MAX_REQUEST_BYTES,
   type ChatErrorCode,
   type ChatRequest,
-  type ChatStreamEvent,
 } from "./protocol";
 
 export const runtime = "nodejs";
@@ -143,7 +142,7 @@ export async function POST(request: Request): Promise<Response> {
         await persistOperations(db, user.uid, session.tasks, session.operations);
       },
       isGuest: !user,
-      onError: (error) => log.error({ err: error }, "chat stream failed"),
+      onError: (error: unknown) => log.error({ err: error }, "chat stream failed"),
     });
 
     return new Response(stream, {
@@ -294,67 +293,4 @@ async function enforceRateLimit(
       );
     }
   }
-}
-
-interface StreamOptions {
-  run: AsyncGenerator<import("@/lib/ai/agent").AgentEvent>;
-  session: TaskSession;
-  persist: () => Promise<void>;
-  isGuest: boolean;
-  onError: (error: unknown) => void;
-}
-
-function streamResponse({
-  run,
-  session,
-  persist,
-  isGuest,
-  onError,
-}: StreamOptions): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-
-  return new ReadableStream({
-    async start(controller) {
-      const send = (event: ChatStreamEvent) =>
-        controller.enqueue(encoder.encode(encodeEvent(event)));
-
-      try {
-        for await (const event of run) {
-          switch (event.type) {
-            case "text":
-              send({ type: "text", delta: event.delta });
-              break;
-            case "tool_call":
-              if (event.name === TRANSCRIPTION_TOOL_NAME) {
-                const text = event.args["text"];
-                if (typeof text === "string") send({ type: "transcription", text });
-              }
-              break;
-            case "tool_result":
-              send({ type: "tool", name: event.name, ok: event.ok });
-              break;
-            case "done":
-              await persist();
-              // A signed-in client receives the change through its Firestore
-              // listener; a guest has no listener, so it gets the list here and
-              // writes it to localStorage itself.
-              if (isGuest && session.changed) {
-                send({ type: "tasks", tasks: [...session.tasks] });
-              }
-              send({ type: "done", text: event.text });
-              break;
-          }
-        }
-      } catch (error) {
-        onError(error);
-        send({
-          type: "error",
-          code: "upstream_error",
-          message: "The assistant could not finish that request.",
-        });
-      } finally {
-        controller.close();
-      }
-    },
-  });
 }
